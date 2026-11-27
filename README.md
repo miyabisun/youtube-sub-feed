@@ -122,7 +122,9 @@ Edit `.env` before starting; the default database path is `./feed.db`.
 Production uses the same Tailscale Serve setup as Docker. For local development, `./bin/dev` watches the frontend and starts the Rust server.
 Development mode reuses the first existing DB user; it does not create one automatically.
 See [local development](docs/deploy.md#ローカル開発) for initial setup and isolation.
+Check the frontend with `npm --prefix client test` (the page in jsdom).
 After building the frontend, check the backend with `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked`.
+Its page tests drive Chrome for Testing, which `bin/browser` fetches once into `~/.cache/chrome-for-testing`.
 
 ## Environment Variables
 

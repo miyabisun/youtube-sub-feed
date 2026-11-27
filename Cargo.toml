@@ -30,7 +30,15 @@ utoipa-swagger-ui = { version = "9", features = ["axum"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
+tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+
+# The page in a real browser: its own runner runs the tests one after another (tests/page.rs).
+[[test]]
+name = "page"
+# named, not found: the image builds from src/ alone, without tests/
+path = "tests/page.rs"
+harness = false
 
 [profile.release]
 opt-level = 3

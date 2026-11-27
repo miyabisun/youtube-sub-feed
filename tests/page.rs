@@ -1,0 +1,781 @@
+//! The page of the real server in a real browser, for what only a browser's engine shows:
+//! where things lie and how big they are, what is over what, the colours the theme resolves
+//! to, the focus the keys move, and real touch input with the scrolling it does. The rest of
+//! the page is tested in jsdom (client/src/pages/*.test.ts).
+//!
+//! One browser for the whole run, and the tests one after another in the order they are
+//! written. Each test gets a server of its own: this crate's router on a port the OS chooses,
+//! over a database in a temporary directory that holds one channel, its videos and two groups.
+//! The server is started without its sync workers, and the browser fails every request to
+//! `YouTube` and Google: nothing leaves the machine. It serves the built page: build it first
+//! (`cd client && npm run build`). `cargo test --test page -- <words>` runs the tests whose
+//! titles hold any of the words.
+#![allow(clippy::unwrap_used)] // helpers outside #[test] fns
+use serde_json::{json, Value};
+use std::{
+    fmt::Write,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use youtube_sub_feed::{
+    config::Config,
+    state::{Api, AppState, WarningCooldown},
+    websub::hub::Hub,
+};
+
+use browser::Page;
+
+#[path = "support/browser.rs"]
+mod browser;
+
+type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// A test: its title, and what it does on the page and the server it is given.
+type Test = (&'static str, fn(Arc<Page>, Arc<Server>) -> Run);
+
+macro_rules! test {
+    ($title:literal, $test:ident) => {
+        ($title, |page, server| Box::pin($test(page, server)))
+    };
+}
+
+/// The channel the server holds.
+const CHANNEL: &str = "UCxxxxxxxxxxxxxxxxxxxxxx";
+/// Its videos in the feed, newest first: the third a Short, the fourth live, the fifth the
+/// archive of a stream.
+const IDS: [&str; 8] = [
+    "aaaaaaaaaa1",
+    "bbbbbbbbbb2",
+    "cccccccccc3",
+    "dddddddddd4",
+    "eeeeeeeeee5",
+    "ffffffffff6",
+    "gggggggggg7",
+    "hhhhhhhhhh8",
+];
+/// What the browser must not reach: the thumbnails and everything else of `YouTube` and Google.
+const ELSEWHERE: [&str; 6] = [
+    "*ytimg.com*",
+    "*ggpht.com*",
+    "*youtube.com*",
+    "*google.com*",
+    "*googleapis.com*",
+    "*gstatic.com*",
+];
+
+/// The server of one test.
+struct Server {
+    base: String,
+    state: AppState,
+    _dir: tempfile::TempDir,
+}
+
+impl Server {
+    async fn start() -> Self {
+        assert!(
+            std::path::Path::new("client/build/index.html").exists(),
+            "client/build/index.html not found. Run: cd client && npm run build"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed.db");
+        let conn = youtube_sub_feed::db::open(path.to_str().unwrap());
+        conn.execute_batch(&seed()).unwrap();
+        let state = AppState {
+            db: Arc::new(Mutex::new(conn)),
+            config: Config {
+                port: 0,
+                db_path: path.display().to_string(),
+                public_base_url: None,
+                gis_client_id: String::new(),
+                discord_webhook_url: None,
+                websub_callback_url: "http://127.0.0.1:1/api/websub/callback".into(),
+                youtube_api_key: None,
+                youtube_api_daily_budget: None,
+                catchup_interval_minutes: None,
+                is_production: false,
+            },
+            // whatever the server would ask of another host goes nowhere
+            http: reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+                .build()
+                .unwrap(),
+            hub: Arc::new(Hub::default()),
+            youtube_api: Arc::new(Api::default()),
+            youtube_browse_url: "http://127.0.0.1:1/browse".into(),
+            enrichment_lock: Arc::new(tokio::sync::Mutex::new(())),
+            catchup_lock: Arc::new(tokio::sync::Mutex::new(())),
+            warning_cooldown: Arc::new(WarningCooldown::default()),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = youtube_sub_feed::routes::build_router(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            base,
+            state,
+            _dir: dir,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    /// Changes what the server holds.
+    fn sql(&self, sql: &str) {
+        self.state.conn().execute_batch(sql).unwrap();
+    }
+
+    /// One number the server holds.
+    fn number(&self, sql: &str) -> i64 {
+        self.state
+            .conn()
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+/// What the database begins with: the user, the channel with its videos and two groups it
+/// is in, and two videos already watched (the history).
+fn seed() -> String {
+    let now = chrono::Utc::now().timestamp();
+    let mut sql = format!(
+        "INSERT INTO users (id, email, role) VALUES (1, 'me@example.test', 'master');
+         INSERT INTO channels (id, title) VALUES ('{CHANNEL}', 'とても長いチャンネルの名前 とても長いチャンネルの名前');
+         INSERT INTO user_channels (user_id, channel_id, show_livestreams) VALUES (1, '{CHANNEL}', 1);
+         INSERT INTO groups (id, user_id, name, sort_order) VALUES (1, 1, 'ブルアカ', 0), (2, 1, '情報', 1);
+         INSERT INTO channel_groups (channel_id, group_id) VALUES ('{CHANNEL}', 1), ('{CHANNEL}', 2);
+         INSERT INTO videos (id, channel_id, title, published_at) VALUES
+           ('wwwwwwwwww1', '{CHANNEL}', '見た動画 1', {old}), ('wwwwwwwwww2', '{CHANNEL}', '見た動画 2', {old});
+         INSERT INTO user_videos (user_id, video_id, is_hidden) VALUES (1, 'wwwwwwwwww1', 1), (1, 'wwwwwwwwww2', 1);",
+        old = now - 86_400,
+    );
+    for (i, id) in IDS.iter().enumerate() {
+        let title = if i == 0 {
+            "長い長いタイトルの動画 ".repeat(8)
+        } else {
+            format!("動画 {i}")
+        };
+        let ended = if i == 4 {
+            (now - 600).to_string()
+        } else {
+            "NULL".into()
+        };
+        writeln!(
+            sql,
+            "INSERT INTO videos (id, channel_id, title, published_at, duration, is_short, is_livestream, livestream_ended_at)
+             VALUES ('{id}', '{CHANNEL}', '{title}', {at}, 'PT10M', {short}, {live}, {ended});",
+            at = now - 3_600 - 60 * i64::try_from(i).unwrap(),
+            short = i32::from(i == 2),
+            live = i32::from(i == 3 || i == 4),
+        )
+        .unwrap();
+    }
+    sql
+}
+
+/// Waits until `selector` matches something on the page.
+async fn shown(page: &Page, selector: &str) {
+    page.until(
+        &format!("{selector} is on the page"),
+        "return document.querySelector(arguments[0]) !== null",
+        json!(selector),
+    )
+    .await;
+}
+
+/// Clicks the middle of what `selector` matches first, with the mouse.
+async fn click(page: &Page, selector: &str) {
+    shown(page, selector).await;
+    let at = page
+        .js(
+            "const box = document.querySelector(arguments[0]).getBoundingClientRect(); \
+             return [box.left + box.width / 2, box.top + box.height / 2];",
+            json!(selector),
+        )
+        .await;
+    page.click(at[0].as_f64().unwrap(), at[1].as_f64().unwrap())
+        .await;
+}
+
+/// Whether the page is no wider than the window: it does not scroll sideways.
+async fn no_sideways_scroll(page: &Page) -> bool {
+    page.js(
+        "return document.documentElement.scrollWidth <= window.innerWidth",
+        Value::Null,
+    )
+    .await
+        == json!(true)
+}
+
+/// What is drawn around the focused element: the outline, and whether its border takes the
+/// accent colour.
+const FOCUSED: &str = "const el = document.activeElement; \
+    const style = getComputedStyle(el); \
+    const probe = document.body.appendChild(document.createElement('i')); \
+    probe.style.color = 'var(--c-accent)'; \
+    const accent = getComputedStyle(probe).color; \
+    probe.remove(); \
+    return { \
+      el: el.tagName.toLowerCase() + (el.tagName === 'INPUT' ? `[${el.type}]` : ''), \
+      ring: style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineWidth), \
+      accentBorder: style.borderTopColor === accent && parseFloat(style.borderTopWidth) > 0, \
+    };";
+
+/// The switch of a channel named `name`, as a selector the page scripts are given.
+const SWITCH: &str = "[...document.querySelectorAll('[role=switch]')].find((el) => el.innerText.trim() === arguments[0])";
+
+async fn open_channel(page: &Page, server: &Server) {
+    page.open(&server.url(&format!("/channel/{CHANNEL}"))).await;
+    page.until(
+        "the four switches",
+        "return document.querySelectorAll('[role=switch]').length === 4",
+        Value::Null,
+    )
+    .await;
+}
+
+// ---- the switches of a channel ----
+
+async fn switch_by_keyboard(page: Arc<Page>, server: Arc<Server>) {
+    page.look("dark", 1280, 800).await;
+    open_channel(&page, &server).await;
+    page.js(&format!("{SWITCH}.focus()"), json!("ショートNG"))
+        .await;
+    page.key("Tab").await;
+    page.until(
+        "投稿NG has the focus after a Tab",
+        "return document.activeElement.innerText.trim() === '投稿NG'",
+        Value::Null,
+    )
+    .await;
+    let focused = page.js(FOCUSED, Value::Null).await;
+    assert!(
+        focused["ring"].as_f64().unwrap() > 0.0,
+        "the focused switch shows the ring: {focused}"
+    );
+    page.key("Space").await;
+    page.until(
+        "Space turns 投稿NG on",
+        "return document.activeElement.getAttribute('aria-checked') === 'true'",
+        Value::Null,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.number("SELECT hide_posts FROM user_channels") != 1 {
+        assert!(Instant::now() < deadline, "the key press saved 投稿NG");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn switches_fit(page: Arc<Page>, server: Arc<Server>) {
+    server.sql("UPDATE user_channels SET hide_posts = 1");
+    for (width, scheme) in [(320, "dark"), (400, "dark"), (400, "light"), (1280, "dark")] {
+        page.look(scheme, width, 800).await;
+        open_channel(&page, &server).await;
+        let at = format!("{width}px {scheme}");
+        assert!(
+            no_sideways_scroll(&page).await,
+            "{at}: the page does not scroll sideways"
+        );
+        let boxes = page
+            .js(
+                "return [...document.querySelectorAll('[role=switch]')].map((el) => { \
+                   const r = el.getBoundingClientRect(); \
+                   const track = el.querySelector('.toggle-track').getBoundingClientRect(); \
+                   return { name: el.innerText.trim(), left: r.left, right: r.right, top: r.top, \
+                     bottom: r.bottom, oneLine: r.height <= track.height + 1 }; \
+                 });",
+                Value::Null,
+            )
+            .await;
+        let boxes = boxes.as_array().unwrap();
+        let names: Vec<&str> = boxes.iter().map(|b| b["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["お気に入り", "ライブ表示", "ショートNG", "投稿NG"],
+            "{at}: the switches are the four settings in order"
+        );
+        let n = |b: &Value, key: &str| b[key].as_f64().unwrap();
+        for b in boxes {
+            assert!(
+                n(b, "left") >= 0.0
+                    && n(b, "right") <= f64::from(width)
+                    && b["oneLine"] == json!(true),
+                "{at}: each switch is inside the page with its label on one line: {b}"
+            );
+        }
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[i + 1..] {
+                let over = n(a, "left") < n(b, "right")
+                    && n(b, "left") < n(a, "right")
+                    && n(a, "top") < n(b, "bottom")
+                    && n(b, "top") < n(a, "bottom");
+                assert!(!over, "{at}: no switch covers another: {a} {b}");
+            }
+        }
+        // on: the track takes the accent colour and the thumb sits at the right
+        let on = page
+            .js(
+                &format!(
+                    "const el = {SWITCH}; \
+                     const probe = document.body.appendChild(document.createElement('i')); \
+                     probe.style.color = 'var(--c-accent)'; \
+                     const accent = getComputedStyle(probe).color; \
+                     probe.remove(); \
+                     const track = el.querySelector('.toggle-track'); \
+                     const thumb = el.querySelector('.toggle-thumb').getBoundingClientRect(); \
+                     const t = track.getBoundingClientRect(); \
+                     return {{ accent: getComputedStyle(track).backgroundColor === accent, \
+                       thumbRight: thumb.left - t.left > t.right - thumb.right }};"
+                ),
+                json!("投稿NG"),
+            )
+            .await;
+        assert!(
+            on["accent"] == json!(true) && on["thumbRight"] == json!(true),
+            "{at}: an ON switch is drawn as on: {on}"
+        );
+    }
+}
+
+// ---- the focus ----
+
+/// Clicks the field `selector` and has it show one accent line and no ring.
+async fn one_line(page: &Page, name: &str, selector: &str) {
+    click(page, selector).await;
+    page.until(
+        &format!("{name} has the focus"),
+        "return document.activeElement === document.querySelector(arguments[0])",
+        json!(selector),
+    )
+    .await;
+    let focused = page.js(FOCUSED, Value::Null).await;
+    assert!(
+        focused["ring"] == json!(0) && focused["accentBorder"] == json!(true),
+        "{name}: one accent line, no ring: {focused}"
+    );
+}
+
+async fn focus_lines(page: Arc<Page>, server: Arc<Server>) {
+    for scheme in ["dark", "light"] {
+        page.look(scheme, 1280, 800).await;
+        page.open(&server.url("/channels")).await;
+        one_line(&page, "channel id", "[placeholder^='チャンネルID']").await;
+        one_line(
+            &page,
+            "channel search",
+            "[placeholder='チャンネル名で検索']",
+        )
+        .await;
+
+        page.open(&server.url("/settings")).await;
+        one_line(&page, "new group name", "[placeholder='新しいグループ名']").await;
+        click(&page, ".group-name").await;
+        one_line(&page, "group rename", ".edit-input").await;
+
+        // reached by keyboard, a button and a checkbox keep the ring
+        page.js(
+            "[...document.querySelectorAll('button')].find((el) => el.innerText.trim() === '割当').click()",
+            Value::Null,
+        )
+        .await;
+        shown(&page, ".assign-row input[type=checkbox]").await;
+        page.js(
+            "document.querySelector(\"[placeholder='新しいグループ名']\").focus()",
+            Value::Null,
+        )
+        .await;
+        let (mut button, mut checkbox) = (None, None);
+        for _ in 0..20 {
+            if button.is_some() && checkbox.is_some() {
+                break;
+            }
+            page.key("Tab").await;
+            let focused = page.js(FOCUSED, Value::Null).await;
+            let ring = focused["ring"].as_f64();
+            match focused["el"].as_str().unwrap() {
+                "button" => button = button.or(ring),
+                "input[checkbox]" => checkbox = checkbox.or(ring),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            button,
+            Some(2.0),
+            "{scheme}: a button reached by keyboard keeps the ring"
+        );
+        assert_eq!(
+            checkbox,
+            Some(2.0),
+            "{scheme}: a checkbox reached by keyboard keeps the ring"
+        );
+
+        // the group select replaces the tabs on a phone
+        page.look(scheme, 400, 800).await;
+        page.open(&server.url("/")).await;
+        shown(&page, ".video-card").await;
+        page.js(
+            "document.querySelector('select.group-select').focus()",
+            Value::Null,
+        )
+        .await;
+        let focused = page.js(FOCUSED, Value::Null).await;
+        assert!(
+            focused["ring"] == json!(0) && focused["accentBorder"] == json!(true),
+            "{scheme}: group select: one accent line, no ring: {focused}"
+        );
+    }
+}
+
+// ---- what the app that hosts the page keeps on screen ----
+
+async fn header_kept(page: Arc<Page>, server: Arc<Server>) {
+    for width in [400, 1024] {
+        page.look("dark", width, 800).await;
+        for path in [
+            "/",
+            "/group/1",
+            "/group/2",
+            "/history",
+            "/channels",
+            "/settings",
+        ] {
+            page.open(&server.url(path)).await;
+            shown(&page, ".menu-button").await;
+            let kept = page
+                .js(
+                    "return [...document.querySelectorAll('[data-video-host-keep]')].map((el) => { \
+                       const shown = (selector) => !!el.querySelector(selector)?.getClientRects().length; \
+                       const box = el.getBoundingClientRect(); \
+                       return { groups: shown('.nav-tabs') || shown('.group-select'), \
+                         menu: shown('.menu-button'), \
+                         atTop: box.top === 0 && box.left === 0 && box.width === window.innerWidth }; \
+                     });",
+                    Value::Null,
+                )
+                .await;
+            assert!(
+                kept.as_array().unwrap().len() == 1
+                    && kept[0]["groups"] == json!(true)
+                    && kept[0]["menu"] == json!(true)
+                    && kept[0]["atTop"] == json!(true),
+                "{width}px {path}: one marked element at the top edge holds the group switch and the menu: {kept}"
+            );
+        }
+        page.open(&server.url("/login")).await;
+        shown(&page, "main").await;
+        let marked = page
+            .js(
+                "return document.querySelectorAll('header, [data-video-host-keep]').length",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(
+            marked,
+            json!(0),
+            "{width}px: a page without the header marks nothing"
+        );
+    }
+}
+
+// ---- the pull ----
+
+/// A finger drawn from `from` to `to` in ten moves, a frame apart; it stays on the screen.
+async fn drag(page: &Page, from: (f64, f64), to: (f64, f64)) {
+    page.touch("touchStart", from.0, from.1).await;
+    for i in 1..=10 {
+        let f = f64::from(i) / 10.0;
+        page.touch(
+            "touchMove",
+            from.0 + (to.0 - from.0) * f,
+            from.1 + (to.1 - from.1) * f,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(16)).await;
+    }
+}
+
+/// How many times the page has asked for the feed.
+const LOADS: &str =
+    "return performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/feed')).length";
+/// How far the strip of the pull is open.
+const STRIP: &str = "return document.querySelector('.pull').getBoundingClientRect().height";
+
+/// Opens the feed on a screen that takes touches, and starts to record the moves of the
+/// finger and whether the page took each for itself.
+async fn open_feed(page: &Page, server: &Server, scheme: &str, width: u32, host: bool) {
+    page.look(scheme, width, 800).await;
+    page.touches(true).await;
+    page.open(&server.url("/")).await;
+    shown(page, ".video-card").await;
+    page.js(
+        "if (arguments[0]) document.documentElement.dataset.videoHost = '1'; \
+         window.__sameDocument = true; window.__moves = []; \
+         window.addEventListener('touchmove', (e) => window.__moves.push(e.defaultPrevented));",
+        json!(host),
+    )
+    .await;
+    page.until("the feed is loaded", &format!("{LOADS} === 1"), Value::Null)
+        .await;
+}
+
+async fn pull_reloads(page: Arc<Page>, server: Arc<Server>) {
+    for (name, scheme, width, host) in [
+        ("phone, dark", "dark", 400, false),
+        ("phone, light, inside the host app", "light", 400, true),
+        ("tablet, dark", "dark", 1024, false),
+        ("tablet, light, inside the host app", "light", 1024, true),
+    ] {
+        open_feed(&page, &server, scheme, width, host).await;
+        let x = f64::from(width) / 2.0;
+        assert_eq!(
+            page.js(STRIP, Value::Null).await,
+            json!(0),
+            "{name}: nothing shows before a pull"
+        );
+
+        // a little way down: the strip opens and says what a pull does
+        drag(&page, (x, 300.0), (x, 360.0)).await;
+        page.until(
+            &format!("{name}: the strip says 引いて更新"),
+            "return document.querySelector('.pull').innerText.trim() === '引いて更新'",
+            Value::Null,
+        )
+        .await;
+        let shallow = page.js(STRIP, Value::Null).await.as_f64().unwrap();
+        assert!(
+            shallow > 0.0,
+            "{name}: the strip opens as the finger moves: {shallow}"
+        );
+        page.touch("touchEnd", x, 360.0).await;
+        page.until(
+            &format!("{name}: the strip shuts"),
+            &format!("{STRIP} === 0"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(
+            page.js(LOADS, Value::Null).await,
+            json!(1),
+            "{name}: a short pull loads nothing"
+        );
+
+        // past the threshold: it says so, and letting go loads
+        drag(&page, (x, 300.0), (x, 520.0)).await;
+        page.until(
+            &format!("{name}: the strip says 離して更新"),
+            "return document.querySelector('.pull').innerText.trim() === '離して更新'",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(
+            page.js(LOADS, Value::Null).await,
+            json!(1),
+            "{name}: nothing loads while the finger is down"
+        );
+        page.touch("touchEnd", x, 520.0).await;
+        page.until(
+            &format!("{name}: the feed is loaded again"),
+            &format!("{LOADS} === 2"),
+            Value::Null,
+        )
+        .await;
+        page.until(
+            &format!("{name}: the strip shuts after the load"),
+            &format!("{STRIP} === 0 && document.querySelector('.pull').innerText.trim() === ''"),
+            Value::Null,
+        )
+        .await;
+
+        let after = page
+            .js(
+                "return { same: window.__sameDocument === true, \
+                   taken: window.__moves.length > 0 && window.__moves.every(Boolean), \
+                   contained: getComputedStyle(document.querySelector('main')).overscrollBehaviorY, \
+                   path: location.pathname, cards: document.querySelectorAll('.video-card').length };",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(
+            after,
+            json!({"same": true, "taken": true, "contained": "contain", "path": "/", "cards": IDS.len()}),
+            "{name}: the browser's own pull gets no part of the gesture, and the page stays the feed"
+        );
+        assert_eq!(
+            server.number("SELECT count(*) FROM user_videos WHERE is_hidden = 1"),
+            2,
+            "{name}: the pulls marked no video watched"
+        );
+        assert!(
+            no_sideways_scroll(&page).await,
+            "{name}: no sideways scroll"
+        );
+    }
+}
+
+async fn drag_away_from_top(page: Arc<Page>, server: Arc<Server>) {
+    open_feed(&page, &server, "dark", 400, false).await;
+    let top = "return document.querySelector('main').scrollTop";
+    page.js(
+        "document.querySelector('main').scrollTo(0, 420)",
+        Value::Null,
+    )
+    .await;
+    drag(&page, (200.0, 300.0), (200.0, 520.0)).await;
+    page.touch("touchEnd", 200.0, 520.0).await;
+    page.until(
+        "the list scrolls back up",
+        &format!("{top} < 420"),
+        Value::Null,
+    )
+    .await;
+    let scrolled = page.js(top, Value::Null).await.as_f64().unwrap();
+    assert!(
+        scrolled > 0.0,
+        "the list scrolled back up, short of its top: {scrolled}"
+    );
+    assert_eq!(
+        page.js(STRIP, Value::Null).await,
+        json!(0),
+        "the strip stayed shut"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        page.js(LOADS, Value::Null).await,
+        json!(1),
+        "nothing was loaded"
+    );
+
+    // the feed of a group keeps the browser's overscroll in as well; a page without the pull
+    // leaves it alone
+    let contained = "return getComputedStyle(document.querySelector('main')).overscrollBehaviorY";
+    page.open(&server.url("/group/1")).await;
+    shown(&page, ".video-card").await;
+    assert_eq!(
+        page.js(contained, Value::Null).await,
+        json!("contain"),
+        "the feed of a group contains overscroll"
+    );
+    page.open(&server.url("/history")).await;
+    shown(&page, ".video-card").await;
+    assert_eq!(
+        page.js(contained, Value::Null).await,
+        json!("auto"),
+        "a page without the pull leaves overscroll alone"
+    );
+    assert_eq!(
+        page.js(
+            "return document.querySelectorAll('.pull').length",
+            Value::Null
+        )
+        .await,
+        json!(0),
+        "and has no strip"
+    );
+}
+
+/// The tests, in the order they run.
+const TESTS: &[Test] = &[
+    test!(
+        "投稿NG is reached and worked by keyboard, and shows the ring",
+        switch_by_keyboard
+    ),
+    test!(
+        "the four switches fit a phone and a desktop, dark and light",
+        switches_fit
+    ),
+    test!(
+        "a focused text field shows one line, a button and a checkbox the ring",
+        focus_lines
+    ),
+    test!(
+        "the header is the one part marked for the host to keep on screen",
+        header_kept
+    ),
+    test!(
+        "pulling the feed down past the threshold reloads it",
+        pull_reloads
+    ),
+    test!(
+        "away from the top a downward drag scrolls and reloads nothing",
+        drag_away_from_top
+    ),
+];
+
+/// Which tests to run: those whose titles hold any of the words given, or all.
+fn chosen(args: &[String]) -> impl Fn(&str) -> bool {
+    let words: Vec<String> = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .cloned()
+        .collect();
+    move |title: &str| words.is_empty() || words.iter().any(|word| title.contains(word.as_str()))
+}
+
+/// What a test that panicked said.
+fn said(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|&said| said.to_owned()))
+        .unwrap_or_default()
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let chosen = chosen(&args);
+    let tests: Vec<&Test> = TESTS.iter().filter(|test| chosen(test.0)).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        for (title, _) in &tests {
+            println!("{title}: test");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    println!("\nrunning {} tests", tests.len());
+    if tests.is_empty() {
+        return std::process::ExitCode::SUCCESS;
+    }
+    let began = Instant::now();
+    let page = Arc::new(Page::start().await);
+    page.block(&ELSEWHERE).await;
+    let mut failed = Vec::new();
+    for (title, test) in &tests {
+        let server = Arc::new(Server::start().await);
+        // each test begins in a window of 1280 by 720 in the light, that takes no touches
+        page.open(&server.url("/api/health")).await;
+        page.look("light", 1280, 720).await;
+        page.touches(false).await;
+        let started = Instant::now();
+        let ran = tokio::spawn(test(page.clone(), server)).await;
+        let took = started.elapsed().as_secs_f64();
+        match ran {
+            Ok(()) => println!("test {title} ... ok ({took:.2}s)"),
+            Err(error) => {
+                println!("test {title} ... FAILED: {}", said(&*error.into_panic()));
+                failed.push(*title);
+            }
+        }
+    }
+    let page = Arc::try_unwrap(page).ok().unwrap();
+    page.close().await;
+    let seconds = began.elapsed().as_secs_f64();
+    let count = tests.len();
+    if failed.is_empty() {
+        println!("\ntest result: ok. {count} passed; 0 failed; finished in {seconds:.2}s\n");
+        std::process::ExitCode::SUCCESS
+    } else {
+        println!("\nfailures:");
+        for title in &failed {
+            println!("    {title}");
+        }
+        println!(
+            "\ntest result: FAILED. {} passed; {} failed; finished in {seconds:.2}s\n",
+            count - failed.len(),
+            failed.len()
+        );
+        std::process::ExitCode::from(101)
+    }
+}
