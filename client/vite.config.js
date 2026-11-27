@@ -9,6 +9,8 @@ export default defineConfig({
     alias: {
       $lib: path.resolve('./src/lib'),
     },
+    // the tests of the page mount it in jsdom: Svelte's browser build, not its server one
+    ...(process.env.VITEST ? { conditions: ['browser'] } : {}),
   },
   base: '/',
   build: {
@@ -20,5 +22,8 @@ export default defineConfig({
     proxy: {
       '/api': 'http://localhost:3000',
     },
+  },
+  test: {
+    include: ['src/**/*.test.{js,ts}'],
   },
 })
