@@ -70,3 +70,41 @@ it('hands videos over from history and from a channel too', async () => {
   expect(browser.handedOver[1].id).toBe(IDS[0])
   expect(browser.followed).toEqual([])
 })
+
+it('shows update check in the header menu only when the host supports it, and posts check-update', async () => {
+  const fake = fakeServer()
+  await open(fake, '/', { host: true, hostUpdate: true })
+  await showsCards(IDS.length)
+
+  // Version may arrive asynchronously from the host extension before the menu is opened.
+  document.documentElement.dataset.videoHostVersion = '0.1.16'
+
+  const menuButton = document.querySelector('.menu-button') as HTMLButtonElement
+  await fireEvent.click(menuButton)
+
+  const updateButton = [...document.querySelectorAll('.menu-dropdown .menu-item')].find((el) =>
+    el.textContent?.includes('新バージョンの確認'),
+  ) as HTMLButtonElement | undefined
+  expect(updateButton).toBeDefined()
+  expect(updateButton?.textContent?.trim()).toBe('新バージョンの確認 (v0.1.16)')
+
+  await fireEvent.click(updateButton!)
+  await waitFor(() => expect(browser.handedOver).toHaveLength(1))
+  expect(browser.handedOver[0]).toEqual({
+    source: 'youtube-sub-feed',
+    type: 'check-update',
+  })
+  expect(document.querySelector('.menu-dropdown')).toBeNull()
+})
+
+it('hides update check in the header menu outside a capable host', async () => {
+  const fake = fakeServer()
+  await open(fake, '/', { host: true, hostUpdate: false })
+  await showsCards(IDS.length)
+
+  await fireEvent.click(document.querySelector('.menu-button') as HTMLButtonElement)
+  const updateButton = [...document.querySelectorAll('.menu-dropdown .menu-item')].find((el) =>
+    el.textContent?.includes('新バージョンの確認'),
+  )
+  expect(updateButton).toBeUndefined()
+})

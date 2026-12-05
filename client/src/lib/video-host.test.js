@@ -1,5 +1,12 @@
 import { describe, test, expect } from 'vitest'
-import { handsOver, hasVideoHost, openVideoMessage } from './video-host.js'
+import {
+  canCheckHostUpdate,
+  checkUpdateMessage,
+  handsOver,
+  hasVideoHost,
+  hostVersion,
+  openVideoMessage,
+} from './video-host.js'
 
 describe('hasVideoHost', () => {
   const root = (dataset) => ({ dataset })
@@ -50,5 +57,38 @@ describe('openVideoMessage', () => {
     expect(openVideoMessage({ id: 'abc', is_short: 1 }).url).toBe(
       'https://www.youtube.com/shorts/abc',
     )
+  })
+})
+
+describe('canCheckHostUpdate', () => {
+  const root = (dataset) => ({ dataset })
+
+  test('is true only when both host and host update markers are set', () => {
+    expect(canCheckHostUpdate(root({ videoHost: '1', videoHostUpdate: '1' }))).toBe(true)
+    expect(canCheckHostUpdate(root({ videoHost: '1' }))).toBe(false)
+    expect(canCheckHostUpdate(root({ videoHostUpdate: '1' }))).toBe(false)
+    expect(canCheckHostUpdate(root({}))).toBe(false)
+    expect(canCheckHostUpdate(undefined)).toBe(false)
+  })
+})
+
+describe('hostVersion', () => {
+  const root = (dataset) => ({ dataset })
+
+  test('returns trimmed host version or null when absent', () => {
+    expect(hostVersion(root({ videoHostVersion: '0.1.16' }))).toBe('0.1.16')
+    expect(hostVersion(root({ videoHostVersion: '  0.1.16  ' }))).toBe('0.1.16')
+    expect(hostVersion(root({ videoHostVersion: '' }))).toBe(null)
+    expect(hostVersion(root({}))).toBe(null)
+    expect(hostVersion(undefined)).toBe(null)
+  })
+})
+
+describe('checkUpdateMessage', () => {
+  test('builds the check-update postMessage payload', () => {
+    expect(checkUpdateMessage()).toEqual({
+      source: 'youtube-sub-feed',
+      type: 'check-update',
+    })
   })
 })

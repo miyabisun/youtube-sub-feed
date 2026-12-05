@@ -190,6 +190,8 @@ export function usePage() {
     window.removeEventListener('auxclick', follow)
     window.removeEventListener('message', message)
     delete document.documentElement.dataset.videoHost
+    delete document.documentElement.dataset.videoHostUpdate
+    delete document.documentElement.dataset.videoHostVersion
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -208,12 +210,14 @@ export function go(path: string) {
 export async function open(
   server: Server,
   path = '/',
-  { host = false, version = server.server.version } = {},
+  { host = false, hostUpdate = false, hostVersion = '', version = server.server.version } = {},
 ) {
   history.replaceState({}, '', path)
   window.dispatchEvent(new PopStateEvent('popstate'))
   ;(window as unknown as { __APP_VERSION__: string }).__APP_VERSION__ = version
   if (host) document.documentElement.dataset.videoHost = '1'
+  if (hostUpdate) document.documentElement.dataset.videoHostUpdate = '1'
+  if (hostVersion) document.documentElement.dataset.videoHostVersion = hostVersion
   vi.stubGlobal('fetch', server.fetch)
   setGroups(server.groups)
   render(App)

@@ -29,3 +29,25 @@ export function handOver(event, video) {
   event.preventDefault()
   window.postMessage(openVideoMessage(video), window.location.origin)
 }
+
+/** True when the host app supports checking for app updates from the page. */
+export function canCheckHostUpdate(root = globalThis.document?.documentElement) {
+  return hasVideoHost(root) && root?.dataset?.videoHostUpdate === '1'
+}
+
+/** Version string reported by the host app via `data-video-host-version`, or null. */
+export function hostVersion(root = globalThis.document?.documentElement) {
+  const value = root?.dataset?.videoHostVersion?.trim()
+  return value || null
+}
+
+/** Message asking the host app to check for a newer release. */
+export function checkUpdateMessage() {
+  return { source: 'youtube-sub-feed', type: 'check-update' }
+}
+
+/** Ask the host app to run its release update check. */
+export function requestHostUpdate(root = globalThis.document?.documentElement) {
+  if (!canCheckHostUpdate(root)) return
+  window.postMessage(checkUpdateMessage(), window.location.origin)
+}

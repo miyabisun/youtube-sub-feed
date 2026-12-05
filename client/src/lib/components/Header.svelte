@@ -7,11 +7,14 @@
   import Icon from '$lib/components/Icon.svelte'
   import { toUserMessage } from '$lib/sync-error-message.js'
   import { requestGisToken } from '$lib/gis.js'
+  import { canCheckHostUpdate, hostVersion, requestHostUpdate } from '$lib/video-host.js'
 
   let groups = $derived(getGroups())
   let menuOpen = $state(false)
   let syncing = $state(false)
   let refreshing = $state(false)
+  let hostUpdateAvailable = $state(false)
+  let appHostVersion = $state(null)
   let toast = $state(null)
 
   loadGroups()
@@ -34,11 +37,20 @@
   }
 
   function toggleMenu() {
+    if (!menuOpen) {
+      hostUpdateAvailable = canCheckHostUpdate()
+      appHostVersion = hostVersion()
+    }
     menuOpen = !menuOpen
   }
 
   function closeMenu() {
     menuOpen = false
+  }
+
+  function checkAppUpdate() {
+    closeMenu()
+    requestHostUpdate()
   }
 
   /**
@@ -227,6 +239,11 @@
         <button class="menu-item menu-action" onclick={refreshAll} disabled={refreshing}>
           {refreshing ? '取得し直し中...' : '全件取得し直し'}
         </button>
+        {#if hostUpdateAvailable}
+          <button class="menu-item menu-action menu-item-separated" onclick={checkAppUpdate}>
+            {appHostVersion ? `新バージョンの確認 (v${appHostVersion})` : '新バージョンの確認'}
+          </button>
+        {/if}
       </nav>
     {/if}
   </div>
@@ -357,6 +374,9 @@ header
 		color: var(--c-text-muted)
 		cursor: wait
 		background: none
+
+.menu-item-separated
+	border-top: 1px solid var(--c-border)
 
 @media (max-width: 767px)
 	.group-select
