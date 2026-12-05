@@ -1,8 +1,12 @@
 <script>
+  import { splitTextLinks } from '$lib/linkify.js'
+  import { handOver } from '$lib/video-host.js'
+
   // Plain text with its line breaks kept, clamped to a few lines behind an
   // inline expand link. The link appears only when the text actually overflows.
   let { text } = $props()
 
+  let parts = $derived(splitTextLinks(text))
   let body = $state(null)
   let clamped = $state(false)
   let expanded = $state(false)
@@ -17,7 +21,15 @@
   })
 </script>
 
-<p class="content" class:expanded bind:this={body}>{text}</p>
+<p class="content" class:expanded bind:this={body}>
+  {#each parts as part, i (i)}{#if part.type === 'link'}<a
+        class="link"
+        href={part.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        onclick={part.video ? (event) => handOver(event, part.video) : undefined}>{part.text}</a
+      >{:else}{part.text}{/if}{/each}
+</p>
 {#if clamped || expanded}
   <button class="more" onclick={() => (expanded = !expanded)} aria-expanded={expanded}>
     {expanded ? '閉じる' : '続きを読む'}
@@ -38,6 +50,11 @@
 	&.expanded
 		display: block
 		-webkit-line-clamp: unset
+
+.link
+	color: var(--c-link)
+	text-decoration: underline
+	text-underline-offset: 2px
 
 .more
 	align-self: flex-start
