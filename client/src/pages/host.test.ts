@@ -107,3 +107,41 @@ it('hides update check in the header menu outside a capable host', async () => {
   )
   expect(updateButton).toBeUndefined()
 })
+
+it('hands a tapped post card over to the host from feed and history', async () => {
+  const post = {
+    kind: 'post' as const,
+    id: 'UgkxHostPost1',
+    channel_id: CHANNEL,
+    channel_title: 'テストチャンネル',
+    published_at: '2026-11-14T00:00:00Z',
+    content: '投稿本文',
+    images: ['https://example.com/a.png', 'https://example.com/b.png'],
+  }
+  const fake = fakeServer({ posts: [post], historyPosts: [post] })
+  await open(fake, '/', { host: true })
+  await waitFor(() => expect(document.querySelectorAll('.post-card')).toHaveLength(1))
+
+  await fireEvent.click(document.querySelector('.post-card a.post-link')!)
+  await waitFor(() => expect(browser.handedOver).toHaveLength(1))
+  expect(browser.handedOver[0]).toEqual({
+    source: 'youtube-sub-feed',
+    type: 'open-video',
+    id: 'UgkxHostPost1',
+    url: 'https://www.youtube.com/post/UgkxHostPost1',
+  })
+  expect(browser.followed).toEqual([])
+  expect(fake.log.hidePost).toEqual([])
+
+  go('/history')
+  await waitFor(() => expect(document.querySelectorAll('.history .post-card')).toHaveLength(1))
+  await fireEvent.click(document.querySelector('.history .post-card .images a.image-link')!)
+  await waitFor(() => expect(browser.handedOver).toHaveLength(2))
+  expect(browser.handedOver[1]).toEqual({
+    source: 'youtube-sub-feed',
+    type: 'open-video',
+    id: 'UgkxHostPost1',
+    url: 'https://www.youtube.com/post/UgkxHostPost1',
+  })
+  expect(browser.followed).toEqual([])
+})

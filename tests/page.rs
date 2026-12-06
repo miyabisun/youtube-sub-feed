@@ -684,6 +684,329 @@ async fn drag_away_from_top(page: Arc<Page>, server: Arc<Server>) {
     );
 }
 
+// ---- post card multi-image horizontal scroll and tap navigation ----
+
+/// Inline SVG data URL so post images render with real dimensions without network requests.
+fn svg_image(label: &str, fill: &str) -> String {
+    format!(
+        "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27400%27 height=%27400%27%3E\
+         %3Crect width=%27400%27 height=%27400%27 fill=%27{fill}%27/%3E\
+         %3Ctext x=%27200%27 y=%27210%27 font-size=%2748%27 text-anchor=%27middle%27 fill=%27white%27%3E{label}%3C/text%3E\
+         %3C/svg%3E"
+    )
+}
+
+/// Seeds a multi-image feed post and a hidden multi-image post for history tests.
+fn seed_posts(server: &Server) {
+    let now = chrono::Utc::now().timestamp();
+    let images = serde_json::to_string(&[
+        svg_image("1", "%23334"),
+        svg_image("2", "%23343"),
+        svg_image("3", "%23433"),
+    ])
+    .unwrap();
+    let content =
+        "投稿の本文です\n詳細 https://example.com/post-ref\n3行目\n4行目\n5行目\n6行目\n7行目\n8行目";
+    server.sql(&format!(
+        "INSERT INTO posts (id, channel_id, content, image_urls, published_at) VALUES
+           ('UgkxMultiPost1', '{CHANNEL}', '{content}', '{images}', {feed_at}),
+           ('UgkxHistPost1', '{CHANNEL}', '履歴の投稿です', '{images}', {hist_at});
+         INSERT INTO user_posts (user_id, post_id, is_hidden, created_at) VALUES
+           (1, 'UgkxHistPost1', 1, {hist_at});",
+        feed_at = now - 60,
+        hist_at = now - 7_200,
+    ));
+}
+
+/// Enables host handover mode and records host messages and external link clicks.
+async fn install_post_probes(page: &Page) {
+    page.js(
+        "document.documentElement.dataset.videoHost = '1'; \
+         window.__handedOver = []; window.__followed = []; \
+         window.addEventListener('message', (e) => { \
+           if (e.data?.source === 'youtube-sub-feed') window.__handedOver.push(e.data); \
+         }); \
+         window.addEventListener('click', (e) => { \
+           const a = e.target?.closest?.('a'); \
+           if (!a || e.defaultPrevented) return; \
+           const href = a.getAttribute('href') || ''; \
+           if (href.startsWith('http')) { \
+             window.__followed.push(href); \
+             e.preventDefault(); \
+           } \
+         });",
+        Value::Null,
+    )
+    .await;
+}
+
+/// Verifies multi-image horizontal touch scrolling without group switch or pull-to-refresh.
+async fn check_feed_post_horizontal_scroll(page: &Page, scheme: &str) {
+    let gallery = page
+        .js(
+            "const el = document.querySelector('.post-card .images'); \
+             const r = el.getBoundingClientRect(); \
+             return { left: r.left, right: r.right, y: r.top + r.height / 2, \
+               scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollLeft: el.scrollLeft };",
+            Value::Null,
+        )
+        .await;
+    assert!(
+        gallery["scrollWidth"].as_f64().unwrap() > gallery["clientWidth"].as_f64().unwrap(),
+        "{scheme}: multi-image strip overflows horizontally so 2nd image can be scrolled: {gallery}"
+    );
+    assert_eq!(
+        gallery["scrollLeft"],
+        json!(0),
+        "{scheme}: multi-image strip starts at scrollLeft 0"
+    );
+
+    let y = gallery["y"].as_f64().unwrap();
+    let from_x = gallery["right"].as_f64().unwrap() - 24.0;
+    let to_x = gallery["left"].as_f64().unwrap() + 24.0;
+    drag(page, (from_x, y), (to_x, y)).await;
+    page.touch("touchEnd", to_x, y).await;
+    page.until(
+        &format!("{scheme}: horizontal swipe scrolls .images to the 2nd image"),
+        "return document.querySelector('.post-card .images').scrollLeft > 50",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js("return location.pathname", Value::Null).await,
+        json!("/"),
+        "{scheme}: horizontal swipe on .images does not switch group tabs"
+    );
+    assert_eq!(
+        page.js(STRIP, Value::Null).await,
+        json!(0),
+        "{scheme}: horizontal swipe on .images does not open pull-to-refresh"
+    );
+    assert_eq!(
+        page.js("return window.__handedOver.length", Value::Null)
+            .await,
+        json!(0),
+        "{scheme}: horizontal swipe on .images does not trigger card tap"
+    );
+}
+
+/// Verifies card tap, image tap, inline link, expand button, and channel link do not conflict.
+async fn check_feed_post_tap_controls(page: &Page, scheme: &str) {
+    click(page, ".post-card .time").await;
+    page.until(
+        &format!("{scheme}: tapping post card hands post URL over to host"),
+        "return window.__handedOver.length === 1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__handedOver[0]", Value::Null).await,
+        json!({
+            "source": "youtube-sub-feed",
+            "type": "open-video",
+            "id": "UgkxMultiPost1",
+            "url": "https://www.youtube.com/post/UgkxMultiPost1",
+        }),
+        "{scheme}: card tap sends expected open-video payload for post"
+    );
+
+    click(page, ".post-card .images").await;
+    page.until(
+        &format!("{scheme}: tapping an image in .images hands post URL over to host"),
+        "return window.__handedOver.length === 2",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__handedOver[1].url", Value::Null)
+            .await,
+        json!("https://www.youtube.com/post/UgkxMultiPost1"),
+        "{scheme}: image tap hands over the post URL"
+    );
+
+    click(page, ".post-card .content a.link").await;
+    page.until(
+        &format!("{scheme}: tapping inline link opens that link instead of the post"),
+        "return window.__followed.length === 1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__followed[0]", Value::Null).await,
+        json!("https://example.com/post-ref"),
+        "{scheme}: inline link click targets its own URL"
+    );
+    assert_eq!(
+        page.js("return window.__handedOver.length", Value::Null)
+            .await,
+        json!(2),
+        "{scheme}: inline link click did not also open the post"
+    );
+
+    click(page, ".post-card button.more").await;
+    page.until(
+        &format!("{scheme}: 続きを読む expands the post body"),
+        "return document.querySelector('.post-card button.more')?.innerText.trim() === '閉じる'",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__handedOver.length", Value::Null)
+            .await,
+        json!(2),
+        "{scheme}: expanding text did not open the post"
+    );
+
+    click(page, ".post-card a.channel").await;
+    page.until(
+        &format!("{scheme}: channel link navigates to channel detail"),
+        "return location.pathname === arguments[0]",
+        json!(format!("/channel/{CHANNEL}")),
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__handedOver.length", Value::Null)
+            .await,
+        json!(2),
+        "{scheme}: channel link did not open the post"
+    );
+}
+
+/// Verifies horizontal multi-image scrolling and non-conflicting taps on a feed post card.
+async fn check_feed_post_interactions(page: &Page, server: &Server, scheme: &str) {
+    page.look(scheme, 400, 800).await;
+    page.touches(true).await;
+    page.open(&server.url("/")).await;
+    shown(page, ".post-card .images .image-link").await;
+
+    assert!(
+        no_sideways_scroll(page).await,
+        "{scheme}: feed with multi-image post does not scroll the page sideways"
+    );
+    assert_eq!(
+        page.js(
+            "return document.querySelectorAll('.post-card .reply, .post-card .actions').length",
+            Value::Null,
+        )
+        .await,
+        json!(0),
+        "{scheme}: reply button is removed from post cards"
+    );
+    install_post_probes(page).await;
+    check_feed_post_horizontal_scroll(page, scheme).await;
+    check_feed_post_tap_controls(page, scheme).await;
+}
+
+/// Verifies feed hide, history tap/restore, and desktop keyboard focus ring on post cards.
+async fn check_post_hide_history_and_focus(page: &Page, server: &Server) {
+    page.look("dark", 400, 800).await;
+    page.open(&server.url("/")).await;
+    shown(page, ".post-card button.post-state").await;
+    install_post_probes(page).await;
+    click(page, ".post-card button.post-state").await;
+    page.until(
+        "もう見た hides the post card from the feed",
+        "return document.querySelectorAll('.post-card').length === 0",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__handedOver.length", Value::Null)
+            .await,
+        json!(0),
+        "もう見た did not trigger card tap"
+    );
+
+    page.open(&server.url("/history")).await;
+    shown(page, ".history .post-card").await;
+    assert!(
+        no_sideways_scroll(page).await,
+        "history with multi-image post does not scroll the page sideways"
+    );
+    assert_eq!(
+        page.js(
+            "return document.querySelectorAll('.history .post-card .reply').length",
+            Value::Null,
+        )
+        .await,
+        json!(0),
+        "history post card has no reply button"
+    );
+    install_post_probes(page).await;
+    click(page, ".history .post-card .time").await;
+    page.until(
+        "tapping post card in history opens post via host handover",
+        "return window.__handedOver.length === 1",
+        Value::Null,
+    )
+    .await;
+    let opened_url = page
+        .js("return window.__handedOver[0].url", Value::Null)
+        .await;
+    assert!(
+        opened_url
+            .as_str()
+            .unwrap()
+            .starts_with("https://www.youtube.com/post/"),
+        "history post card opened a YouTube post URL: {opened_url}"
+    );
+    let before_count = page
+        .js(
+            "return document.querySelectorAll('.history .post-card').length",
+            Value::Null,
+        )
+        .await
+        .as_u64()
+        .unwrap();
+    click(page, ".history .post-card button.post-state").await;
+    page.until(
+        "復元 removes the restored post from history",
+        "return document.querySelectorAll('.history .post-card').length === arguments[0]",
+        json!(before_count - 1),
+    )
+    .await;
+    assert_eq!(
+        page.js("return window.__handedOver.length", Value::Null)
+            .await,
+        json!(1),
+        "復元 did not trigger card tap"
+    );
+
+    page.look("dark", 1280, 800).await;
+    page.touches(false).await;
+    page.open(&server.url("/")).await;
+    shown(page, ".post-card a.post-link").await;
+    assert!(
+        no_sideways_scroll(page).await,
+        "desktop feed with multi-image post does not scroll sideways"
+    );
+    page.js(
+        "document.querySelector('.kind-bar button:last-child').focus()",
+        Value::Null,
+    )
+    .await;
+    page.key("Tab").await;
+    page.until(
+        "Tab moves focus to the post card link",
+        "return document.activeElement?.classList.contains('post-link') === true",
+        Value::Null,
+    )
+    .await;
+    let focused = page.js(FOCUSED, Value::Null).await;
+    assert!(
+        focused["ring"].as_f64().unwrap() > 0.0,
+        "focused post card link shows the focus ring: {focused}"
+    );
+}
+
+async fn post_card_scroll_and_tap(page: Arc<Page>, server: Arc<Server>) {
+    seed_posts(&server);
+    for scheme in ["dark", "light"] {
+        check_feed_post_interactions(&page, &server, scheme).await;
+    }
+    check_post_hide_history_and_focus(&page, &server).await;
+}
+
 /// The tests, run concurrently across isolated `BrowserContext`s (up to `CONCURRENCY`).
 const TESTS: &[Test] = &[
     test!(
@@ -709,6 +1032,10 @@ const TESTS: &[Test] = &[
     test!(
         "away from the top a downward drag scrolls and reloads nothing",
         drag_away_from_top
+    ),
+    test!(
+        "post card scrolls multiple images sideways and opens on tap without conflicting controls",
+        post_card_scroll_and_tap
     ),
 ];
 

@@ -52,11 +52,15 @@
 		-webkit-line-clamp: unset
 
 .link
+	position: relative
+	z-index: 2
 	color: var(--c-link)
 	text-decoration: underline
 	text-underline-offset: 2px
 
 .more
+	position: relative
+	z-index: 2
 	align-self: flex-start
 	padding: 0
 	background: none

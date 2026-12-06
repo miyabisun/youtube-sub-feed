@@ -1,12 +1,22 @@
 <script>
   import { relativeTime } from '$lib/relative-time.js'
   import { link } from '$lib/router.svelte.js'
-  import Icon from '$lib/components/Icon.svelte'
   import ClampedText from '$lib/components/ClampedText.svelte'
+  import { handOver } from '$lib/video-host.js'
+  import { youtubePostUrl } from '$lib/youtube-url.js'
 
   let { post, onhide = null, onrestore = null } = $props()
 
   let pending = $state(false)
+  let postUrl = $derived(youtubePostUrl(post.id))
+  let postTarget = $derived({ kind: 'post', id: post.id })
+  let openLabel = $derived(
+    post.channel_title ? `${post.channel_title}の投稿をYouTubeで開く` : '投稿をYouTubeで開く',
+  )
+
+  function handleOpen(event) {
+    handOver(event, postTarget)
+  }
 
   async function changeVisibility() {
     if (pending) return
@@ -20,6 +30,14 @@
 </script>
 
 <article class="post-card">
+  <a
+    class="post-link"
+    href={postUrl}
+    target="_blank"
+    rel="noopener"
+    aria-label={openLabel}
+    onclick={handleOpen}
+  ></a>
   <div class="meta">
     {#if post.channel_thumbnail}
       <img class="avatar" src={post.channel_thumbnail} alt="" loading="lazy" />
@@ -44,26 +62,30 @@
     <img class="image single" src={post.images[0]} alt="投稿の画像" loading="lazy" />
   {:else if post.images.length > 1}
     <div class="images">
-      {#each post.images as src, i (src)}
-        <img class="image" {src} alt={`投稿の画像 ${i + 1}/${post.images.length}`} loading="lazy" />
+      {#each post.images as src, i (`${i}:${src}`)}
+        <a
+          class="image-link"
+          href={postUrl}
+          target="_blank"
+          rel="noopener"
+          tabindex="-1"
+          onclick={handleOpen}
+        >
+          <img
+            class="image"
+            {src}
+            alt={`投稿の画像 ${i + 1}/${post.images.length}`}
+            loading="lazy"
+          />
+        </a>
       {/each}
     </div>
   {/if}
-  <div class="actions">
-    <a
-      class="reply"
-      href={`https://www.youtube.com/post/${encodeURIComponent(post.id)}`}
-      target="_blank"
-      rel="noopener"
-    >
-      <Icon><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></Icon>
-      返信
-    </a>
-  </div>
 </article>
 
 <style lang="sass">
 .post-card
+	position: relative
 	display: flex
 	flex-direction: column
 	gap: var(--sp-2)
@@ -72,6 +94,15 @@
 	border: 1px solid var(--c-border)
 	border-radius: var(--radius-md)
 	min-width: 0
+
+	&:has(.post-link:hover, .image-link:hover)
+		border-color: var(--c-text-muted)
+
+.post-link
+	position: absolute
+	inset: 0
+	z-index: 1
+	border-radius: inherit
 
 .meta
 	display: flex
@@ -88,6 +119,8 @@
 	flex-shrink: 0
 
 .channel
+	position: relative
+	z-index: 2
 	color: var(--c-text-sub)
 	overflow: hidden
 	text-overflow: ellipsis
@@ -103,6 +136,7 @@
 
 .post-state
 	position: relative
+	z-index: 2
 	flex-shrink: 0
 	margin-left: auto
 	padding: var(--sp-1) var(--sp-3)
@@ -149,38 +183,29 @@
 	object-fit: contain
 
 .images
+	position: relative
+	z-index: 2
 	display: flex
 	gap: var(--sp-2)
 	overflow-x: auto
+	overscroll-behavior-x: contain
 	scroll-snap-type: x mandatory
 
+.image-link
+	display: block
+	flex: 0 0 85%
+	max-width: 360px
+	scroll-snap-align: start
+	border-radius: var(--radius-md)
+	overflow: hidden
+
 	.image
-		flex: 0 0 85%
-		max-width: 360px
 		aspect-ratio: 1
-		scroll-snap-align: start
 
 @media (min-width: 768px)
 	.single
 		max-height: 280px
 
-	.images .image
+	.image-link
 		max-width: 280px
-
-.actions
-	display: flex
-	justify-content: flex-end
-
-.reply
-	display: inline-flex
-	align-items: center
-	gap: var(--sp-1)
-	padding: var(--sp-1) var(--sp-3)
-	color: var(--c-text)
-	border: 1px solid var(--c-border)
-	border-radius: var(--radius-sm)
-	font-size: var(--fs-sm)
-
-	&:hover
-		background: var(--c-overlay-2)
 </style>

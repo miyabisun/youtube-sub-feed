@@ -114,7 +114,7 @@ it('loads nothing when left alone: not after minutes, not on coming back', async
   }
 })
 
-it('leaves swipes, taps and a held finger their own jobs beside the pull', async () => {
+it('leaves horizontal scrolls, taps and a held finger their own jobs beside the pull', async () => {
   const fake = fakeServer({
     groups: [
       { id: 1, name: 'ブルアカ' },
@@ -125,34 +125,32 @@ it('leaves swipes, taps and a held finger their own jobs beside the pull', async
   await showsCards(IDS.length)
   let loads = fake.log.feed
 
-  // sideways: the next group, and the load that goes with it
-  drag(list(), [320, 400], [120, 410])
-  await waitFor(() => expect(location.pathname).toBe('/group/1'))
-  await waitFor(() => expect(fake.log.feed).toBe(loads + 1))
-  expect(fake.log.feedQueries.at(-1)).toContain('group=1')
+  // sideways: left to native horizontal scrolling, never switches groups or opens the pull strip
+  const sideways = drag(list(), [320, 400], [120, 410])
   await settled()
-  loads = fake.log.feed
+  expect(location.pathname).toBe('/')
+  expect(sideways.taken.some(Boolean)).toBe(false)
+  expect(strip().height).toBe(0)
+  expect(fake.log.feed).toBe(loads)
 
-  // a diagonal more sideways than down switches the group, and the strip never opens
+  // a diagonal more sideways than down also stays on the same group and never opens the strip
   const heights: number[] = []
   const watch = new MutationObserver(() => heights.push(strip().height))
   watch.observe(document.querySelector('.feed')!, { attributes: true, subtree: true })
-  drag(list(), [340, 300], [140, 480])
-  await waitFor(() => expect(location.pathname).toBe('/group/2'))
-  await waitFor(() => expect(fake.log.feed).toBe(loads + 1))
-  watch.disconnect()
-  expect(Math.max(0, ...heights)).toBe(0)
-  loads = fake.log.feed
-  // the cards of the last group stay until the new ones come: a pull waits for those
+  const diagonal = drag(list(), [340, 300], [140, 480])
   await settled()
+  watch.disconnect()
+  expect(location.pathname).toBe('/')
+  expect(diagonal.taken.some(Boolean)).toBe(false)
+  expect(Math.max(0, ...heights)).toBe(0)
+  expect(fake.log.feed).toBe(loads)
 
   // a diagonal more down than sideways pulls, and leaves the group alone
   fake.server.newVideo = true
   drag(list(), [140, 300], [240, 540])
   await waitFor(() => expect(firstCard()).toContain(NEW_ID))
-  expect(location.pathname).toBe('/group/2')
+  expect(location.pathname).toBe('/')
   expect(fake.log.feed).toBe(loads + 1)
-  expect(fake.log.feedQueries.at(-1)).toContain('group=2')
   await waitFor(() => expect(strip().height).toBe(0))
   loads = fake.log.feed
 

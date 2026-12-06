@@ -20,7 +20,7 @@ describe('isPull', () => {
     expect(isPull(2, -60)).toBe(false)
   })
 
-  test('a move that is more sideways than down belongs to the group swipe', () => {
+  test('a move that is more sideways than down is left to horizontal scrolling', () => {
     expect(isPull(40, 10)).toBe(false)
     expect(isPull(-21, 20)).toBe(false)
   })

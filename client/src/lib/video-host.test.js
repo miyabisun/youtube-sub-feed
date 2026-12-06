@@ -58,6 +58,15 @@ describe('openVideoMessage', () => {
       'https://www.youtube.com/shorts/abc',
     )
   })
+
+  test('sends a channel post to its YouTube post address', () => {
+    expect(openVideoMessage({ kind: 'post', id: 'Ugkx123' })).toEqual({
+      source: 'youtube-sub-feed',
+      type: 'open-video',
+      id: 'Ugkx123',
+      url: 'https://www.youtube.com/post/Ugkx123',
+    })
+  })
 })
 
 describe('canCheckHostUpdate', () => {

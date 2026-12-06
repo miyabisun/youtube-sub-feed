@@ -128,12 +128,12 @@ Domain components on top of the Sumi recipes:
   tap, no confirmation. On text-first post cards, keep the same quiet
   top-right placement in the meta row, using surface colors rather than
   an image scrim. Same size and enlarged invisible hit area as on video
-  cards; it never overlaps the text, images, or reply action.
+  cards; it never overlaps the text or images.
 - **Kind toggles:** a row of pill buttons above the feed, one per item
   kind, each a real toggle (`aria-pressed`). On = accent-subtle fill, solid
   accent border and a check glyph; off = transparent with a dashed neutral
   border and a dash glyph — shape carries the state, not hue alone. The
-  state lasts for the session (group switches and swipes keep it) and
+  state lasts for the session (group switches keep it) and
   every launch starts with all kinds on. With every kind off, the feed
   shows a short empty guide instead of items.
 - **Pull to refresh:** the feed reloads when the user pulls it down from
@@ -153,22 +153,21 @@ Domain components on top of the Sumi recipes:
   relative time), the body as plain text with its line breaks kept and
   clamped to a few lines behind an inline expand link, then the images —
   one image contained at a capped height, several in a horizontal
-  scroll-snap row of square crops. A trailing outlined reply link with a
-  speech-bubble glyph opens the post on YouTube in a new tab. The
-  visibility control stays in the meta row, independent of image count.
-  In the PC grid, rows align to the top so a tall post does not stretch
-  its neighbours.
+  scroll-snap row of square crops. Tapping the card opens the post on
+  YouTube in a new tab (or hands it to the host app) without competing
+  with inline links, expansion, image scrolling, or the visibility
+  control. The visibility control stays in the meta row, independent of
+  image count. In the PC grid, rows align to the top so a tall post does
+  not stretch its neighbours.
 - **History:** videos and posts reuse their feed card anatomy, with a
   muted record-time caption below each card. Post restoration occupies
   the same top-right control position as hiding in the feed. Use a quiet
-  surface button with an accent border on hover; keep the reply link
-  separate. The layout follows the feed's single-column / three-column
-  grid and top-aligns cards of different heights.
+  surface button with an accent border on hover. The layout follows the
+  feed's single-column / three-column grid and top-aligns cards of
+  different heights.
 - **Group nav (Header):** groups are the nav tabs (Sumi tab recipe, active
   = accent underline), horizontally scrollable, with「すべて」first. On
-  mobile the tab row is replaced by a native select. Swiping the feed
-  left/right cycles through the same group order, quiet per the template's
-  gesture rule.
+  mobile the tab row is replaced by a native select.
 - **Menu (hamburger):** quiet icon button at the header's right opening a
   floating menu (Sumi menu recipe): video list, channel list, group
   management, and two actions — the YouTube sync action and 全件取得し直し

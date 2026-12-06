@@ -131,3 +131,40 @@ it('shows the list behind an old watch address', async () => {
   go('/history?watch=' + IDS[0])
   await showsCards(2)
 })
+
+it('opens a tapped post card on YouTube from feed and history while keeping hide and restore working', async () => {
+  const post = {
+    kind: 'post' as const,
+    id: 'UgkxFeedPost1',
+    channel_id: CHANNEL,
+    channel_title: 'テストチャンネル',
+    published_at: '2026-11-14T00:00:00Z',
+    content: '投稿本文',
+    images: ['https://example.com/a.png', 'https://example.com/b.png'],
+  }
+  const fake = fakeServer({ posts: [post], historyPosts: [post] })
+  await open(fake, '/')
+  await waitFor(() => expect(document.querySelectorAll('.post-card')).toHaveLength(1))
+
+  const feedPost = document.querySelector('.post-card')!
+  expect(feedPost.querySelector('.reply')).toBeNull()
+  await fireEvent.click(feedPost.querySelector('a.post-link')!)
+  expect(opened()).toBe('https://www.youtube.com/post/UgkxFeedPost1')
+  expect(fake.log.hidePost).toEqual([])
+  expect(document.querySelectorAll('.post-card')).toHaveLength(1)
+
+  await fireEvent.click(feedPost.querySelector('button.post-state')!)
+  await waitFor(() => expect(document.querySelectorAll('.post-card')).toHaveLength(0))
+  expect(fake.log.hidePost).toEqual(['UgkxFeedPost1'])
+
+  go('/history')
+  await waitFor(() => expect(document.querySelectorAll('.history .post-card')).toHaveLength(1))
+  const historyPost = document.querySelector('.history .post-card')!
+  expect(historyPost.querySelector('.reply')).toBeNull()
+  await fireEvent.click(historyPost.querySelector('a.post-link')!)
+  expect(opened()).toBe('https://www.youtube.com/post/UgkxFeedPost1')
+
+  await fireEvent.click(historyPost.querySelector('button.post-state')!)
+  await waitFor(() => expect(document.querySelectorAll('.post-card')).toHaveLength(0))
+  expect(fake.log.unhidePost).toEqual(['UgkxFeedPost1'])
+})

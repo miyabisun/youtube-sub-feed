@@ -38,15 +38,30 @@ export const feed = () =>
 
 type Group = { id: number; name: string; sort_order?: number }
 type Channel = Record<string, unknown> & { id: string }
+type Post = {
+  kind: 'post'
+  id: string
+  channel_id: string
+  channel_title: string
+  channel_thumbnail?: string | null
+  published_at: string
+  content: string
+  images: string[]
+  watched_at?: string
+}
 
 /** The server: what it keeps, what it was asked, and how it answers from now on. */
 export function fakeServer({
   groups = [] as Group[],
   channels = [] as Channel[],
+  posts = [] as Post[],
+  historyPosts = [] as Post[],
   failSettings = false,
 } = {}) {
   const log = {
     hide: [] as string[],
+    hidePost: [] as string[],
+    unhidePost: [] as string[],
     feed: 0,
     feedQueries: [] as string[],
     settings: [] as { id: string; body: unknown }[],
@@ -97,21 +112,44 @@ export function fakeServer({
       log.feedQueries.push(url.search)
       await server.holdFeed
       if (server.failFeed) return json({ error: 'down' }, 500)
-      const first = feed().filter((v) => !log.hide.includes(v.id))
-      if (server.newVideo) first.unshift({ ...feed()[1], id: NEW_ID, title: '新しい動画' })
-      return json(url.searchParams.get('offset') === '0' ? first : [])
+      const kinds = (url.searchParams.get('kinds') ?? 'video').split(',')
+      const items: Record<string, unknown>[] = []
+      if (kinds.includes('post')) {
+        items.push(...posts.filter((p) => !log.hidePost.includes(p.id)))
+      }
+      if (kinds.includes('video')) {
+        const first = feed().filter((v) => !log.hide.includes(v.id))
+        if (server.newVideo) first.unshift({ ...feed()[1], id: NEW_ID, title: '新しい動画' })
+        items.push(...first)
+      }
+      return json(url.searchParams.get('offset') === '0' ? items : [])
     }
     if (path === '/api/history')
       return json(
         (url.searchParams.get('offset') ?? '0') === '0'
-          ? feed()
-              .slice(0, 2)
-              .map((v) => ({ ...v, watched_at: '2026-11-15T00:00:00Z' }))
+          ? [
+              ...historyPosts
+                .filter((p) => !log.unhidePost.includes(p.id))
+                .map((p) => ({ watched_at: '2026-11-15T00:00:00Z', ...p })),
+              ...feed()
+                .slice(0, 2)
+                .map((v) => ({ ...v, watched_at: '2026-11-15T00:00:00Z' })),
+            ]
           : [],
       )
     const hide = path.match(/^\/api\/videos\/([\w-]+)\/hide$/)
     if (hide) {
       log.hide.push(hide[1])
+      return json({ ok: true })
+    }
+    const hidePost = path.match(/^\/api\/posts\/([^/]+)\/hide$/)
+    if (hidePost) {
+      log.hidePost.push(decodeURIComponent(hidePost[1]))
+      return json({ ok: true })
+    }
+    const unhidePost = path.match(/^\/api\/posts\/([^/]+)\/unhide$/)
+    if (unhidePost) {
+      log.unhidePost.push(decodeURIComponent(unhidePost[1]))
       return json({ ok: true })
     }
     return json({ error: 'unstubbed ' + path }, 404)

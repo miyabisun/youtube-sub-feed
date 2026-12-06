@@ -1,5 +1,5 @@
 // Which kinds the feed shows. Session state: every launch starts with both on,
-// and it survives the Feed remount that group switches and swipes cause.
+// and it survives the Feed remount that group switches cause.
 export const feedKinds = $state({ video: true, post: true })
 
 export function kindsParam(kinds) {

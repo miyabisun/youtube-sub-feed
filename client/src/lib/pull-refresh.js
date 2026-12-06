@@ -8,8 +8,8 @@ export const PULL_HOLD = 48
 
 /**
  * Whether a touch that moved by (dx, dy) is a pull: `null` while it is still
- * undecided, then `true` for a move down. Sideways moves are left to the
- * swipe gestures, which lock on the same rule, so one touch is never both.
+ * undecided, then `true` for a move down. Sideways moves are left to native
+ * horizontal scrolling (such as post image galleries), so one touch is never both.
  */
 export function isPull(dx, dy) {
   const axis = lockAxis(dx, dy)

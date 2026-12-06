@@ -2,21 +2,17 @@
   import { untrack } from 'svelte'
   import config from '$lib/config.js'
   import fetcher from '$lib/fetcher.js'
-  import { getGroups, loadGroups } from '$lib/groups.svelte.js'
   import VideoCard from '$lib/components/VideoCard.svelte'
   import PostCard from '$lib/components/PostCard.svelte'
   import Spinner from '$lib/components/Spinner.svelte'
   import Toast from '$lib/components/Toast.svelte'
   import Icon from '$lib/components/Icon.svelte'
-  import { swipeNav } from '$lib/swipe.js'
-  import { navigate } from '$lib/router.svelte.js'
   import { PULL_HOLD, pullToRefresh, shouldRefresh } from '$lib/pull-refresh.js'
   import { isStale } from '$lib/app-version.js'
   import { createVideoHider } from '$lib/video-watch.js'
   import { feedKinds, kindsParam } from '$lib/feed-kinds.svelte.js'
 
   let { groupId = null } = $props()
-  let groups = $derived(getGroups())
 
   let kinds = $derived(kindsParam(feedKinds))
   let videos = $state([])
@@ -82,17 +78,6 @@
     onError: (error) => (toast = { message: error.message, type: 'error' }),
   })
 
-  let groupCycle = $derived([null, ...groups.map((g) => String(g.id))])
-
-  function navigateGroup(delta) {
-    const currentIndex = groupCycle.indexOf(groupId ?? null)
-    const nextIndex = (currentIndex + delta + groupCycle.length) % groupCycle.length
-    const next = groupCycle[nextIndex]
-    navigate(next ? `/group/${next}` : '/')
-  }
-
-  loadGroups()
-
   $effect(() => {
     void groupId
     void kinds
@@ -138,7 +123,6 @@
 
 <div
   class="feed"
-  use:swipeNav={{ onLeft: () => navigateGroup(1), onRight: () => navigateGroup(-1) }}
   use:pullToRefresh={{
     onPull: (px) => (pull = px),
     onRefresh: refresh,
