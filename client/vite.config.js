@@ -9,7 +9,7 @@ export default defineConfig({
     alias: {
       $lib: path.resolve('./src/lib'),
     },
-    // the tests of the page mount it in jsdom: Svelte's browser build, not its server one
+    // the tests of the page mount it in happy-dom: Svelte's browser build, not its server one
     ...(process.env.VITEST ? { conditions: ['browser'] } : {}),
   },
   base: '/',
@@ -24,6 +24,9 @@ export default defineConfig({
     },
   },
   test: {
+    environment: 'happy-dom',
+    pool: 'threads',
+    maxWorkers: 4,
     include: ['src/**/*.test.{js,ts}'],
   },
 })

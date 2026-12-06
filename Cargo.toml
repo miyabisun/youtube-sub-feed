@@ -29,11 +29,13 @@ utoipa = { version = "5", features = ["axum_extras"] }
 utoipa-swagger-ui = { version = "9", features = ["axum"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 http-body-util = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.30.0"
 
-# The page in a real browser: its own runner runs the tests one after another (tests/page.rs).
+# The page in a real browser: its own runner shares one browser across parallel contexts (tests/page.rs).
 [[test]]
 name = "page"
 # named, not found: the image builds from src/ alone, without tests/

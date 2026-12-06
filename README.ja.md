@@ -116,9 +116,9 @@ NODE_ENV=production ./target/release/youtube-sub-feed
 ローカル開発用の`./bin/dev`は画面をビルド・監視し、Rustサーバーを起動します。
 開発モードはDB内の最初のユーザーを使うため、空のDBでは自動ログインできません。
 初期設定と隔離方法は[ローカル開発](docs/deploy.md#ローカル開発)を参照してください。
-画面の検証は`npm --prefix client test`（jsdomで動かす試験）で行います。
+画面の検証は`npm --prefix client test`（happy-domで動かす試験）で行います。
 バックエンドの検証は、画面のビルド後に`cargo fmt --check`、`cargo clippy --locked --all-targets --all-features -- -D warnings`、`cargo test --locked`で行います。
-このうち画面の試験はChrome for Testingを動かします。`bin/browser`が初回に`~/.cache/chrome-for-testing`へ取得します。
+このうち画面の試験はChrome for Testing（`chrome-headless-shell`）へCDPで直結し最大4並列の`BrowserContext`で動かします。`bin/browser`が初回に`~/.cache/chrome-for-testing`へ取得します（既存のインスタンスを再利用するときは`CHROME_CDP_URL=ws://...`を指定します）。
 
 ## 環境変数
 

@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 // Inside the app that hosts this page (subfeed-browser), opening a video is the app's job: the
 // page marks it watched and hands the video over. Where the header the app keeps on screen lies
 // is tested in tests/page.rs.

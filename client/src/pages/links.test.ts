@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 // A video card is a link to YouTube: the browser opens it in a new tab, the list stays as it
 // was, and the video counts as watched. No GIS client id is set: lists and links need neither
 // Google nor an API key. That the feed fits a phone is tested in tests/page.rs.

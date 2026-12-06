@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 // The feed reloads when it is pulled down from its top, and at no other time on its own: not on
 // a timer, not on coming back to the page. Touches are fired at the page here; real touch input,
 // the browser's own pull and scrolling are tested in tests/page.rs.

@@ -1,4 +1,4 @@
-// The page in jsdom, against a stand-in for the server: this app's /api is answered here, and
+// The page in happy-dom, against a stand-in for the server: this app's /api is answered here, and
 // nothing leaves the machine. A test file of the page calls `usePage()` once, opens the page
 // with `open`, and works it with events fired at it. What only a browser's engine shows (where
 // things lie, the colours, real touch input and scrolling) is tested in tests/page.rs.
@@ -135,7 +135,7 @@ export const browser = {
 function follow(event: MouseEvent) {
   const a = (event.target as Element | null)?.closest?.('a')
   if (!a || event.defaultPrevented) return
-  // the browser follows the link; jsdom would only say it cannot
+  // the browser follows the link; record it and stop happy-dom's own navigation
   browser.followed.push({ href: a.href, target: a.target })
   event.preventDefault()
 }
@@ -170,7 +170,7 @@ export function usePage() {
     window.addEventListener('click', follow)
     window.addEventListener('auxclick', follow)
     window.addEventListener('message', message)
-    // jsdom cannot load a page anew: the page asking for it is counted instead
+    // count reload requests instead of letting the test DOM navigate anew
     const real = window.location
     vi.stubGlobal(
       'location',

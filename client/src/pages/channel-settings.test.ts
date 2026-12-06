@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 // The per-channel switches: 投稿NG sits beside ショートNG and saves on its own. How they lie on
 // a phone and a desktop, and the keys that work them, are tested in tests/page.rs.
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte'

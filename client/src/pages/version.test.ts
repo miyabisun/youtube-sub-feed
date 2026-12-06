@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 // A page left open outlives the release it came from. Pulling the feed down asks the server
 // which release it runs: the same one reloads the list, as before; another one loads the whole
 // page again, so the new client replaces the old. Nothing but a pull asks.

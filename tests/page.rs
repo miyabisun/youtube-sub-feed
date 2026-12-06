@@ -1,15 +1,17 @@
 //! The page of the real server in a real browser, for what only a browser's engine shows:
 //! where things lie and how big they are, what is over what, the colours the theme resolves
 //! to, the focus the keys move, and real touch input with the scrolling it does. The rest of
-//! the page is tested in jsdom (client/src/pages/*.test.ts).
+//! the page is tested in happy-dom (client/src/pages/*.test.ts).
 //!
-//! One browser for the whole run, and the tests one after another in the order they are
-//! written. Each test gets a server of its own: this crate's router on a port the OS chooses,
-//! over a database in a temporary directory that holds one channel, its videos and two groups.
-//! The server is started without its sync workers, and the browser fails every request to
-//! `YouTube` and Google: nothing leaves the machine. It serves the built page: build it first
+//! One browser for the whole run, with tests running in parallel (up to four concurrent
+//! `BrowserContext`s inside that single browser). Each test gets an isolated page and a server
+//! of its own: this crate's router on a port the OS chooses, over a database in a temporary
+//! directory that holds one channel, its videos and two groups. The server is started without
+//! its sync workers, and each page fails every request to `YouTube` and Google: nothing leaves
+//! the machine. Set `CHROME_CDP_URL=ws://...` to reuse an already running
+//! `chrome-headless-shell`. It serves the built page: build it first
 //! (`cd client && npm run build`). `cargo test --test page -- <words>` runs the tests whose
-//! titles hold any of the words.
+//! titles hold any of the words; `--skip <words>` leaves those out.
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns
 use serde_json::{json, Value};
 use std::{
@@ -19,16 +21,22 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::Semaphore;
 use youtube_sub_feed::{
     config::Config,
     state::{Api, AppState, WarningCooldown},
     websub::hub::Hub,
 };
 
-use browser::Page;
+use browser::{Browser, Page};
 
 #[path = "support/browser.rs"]
 mod browser;
+#[path = "support/cdp.rs"]
+mod cdp;
+
+/// Maximum number of concurrent `BrowserContext`s sharing the single browser process.
+const CONCURRENCY: usize = 4;
 
 type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// A test: its title, and what it does on the page and the server it is given.
@@ -676,7 +684,7 @@ async fn drag_away_from_top(page: Arc<Page>, server: Arc<Server>) {
     );
 }
 
-/// The tests, in the order they run.
+/// The tests, run concurrently across isolated `BrowserContext`s (up to `CONCURRENCY`).
 const TESTS: &[Test] = &[
     test!(
         "投稿NG is reached and worked by keyboard, and shows the ring",
@@ -704,14 +712,32 @@ const TESTS: &[Test] = &[
     ),
 ];
 
-/// Which tests to run: those whose titles hold any of the words given, or all.
+/// Which tests a run takes, as `cargo test` passes its words on: titles that hold any of the
+/// words (all, when there are none), and none that hold a word after `--skip`; with
+/// `--exact`, a word is a whole title. Other options are left alone.
 fn chosen(args: &[String]) -> impl Fn(&str) -> bool {
-    let words: Vec<String> = args
-        .iter()
-        .filter(|arg| !arg.starts_with('-'))
-        .cloned()
-        .collect();
-    move |title: &str| words.is_empty() || words.iter().any(|word| title.contains(word.as_str()))
+    let mut words = Vec::new();
+    let mut skipped = Vec::new();
+    let mut exact = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--skip" => skipped.extend(args.next().cloned()),
+            "--exact" => exact = true,
+            option if option.starts_with('-') => {}
+            word => words.push(word.to_owned()),
+        }
+    }
+    move |title: &str| {
+        let holds = |word: &String| {
+            if exact {
+                title == word
+            } else {
+                title.contains(word.as_str())
+            }
+        };
+        (words.is_empty() || words.iter().any(holds)) && !skipped.iter().any(holds)
+    }
 }
 
 /// What a test that panicked said.
@@ -739,28 +765,43 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let began = Instant::now();
-    let page = Arc::new(Page::start().await);
-    page.block(&ELSEWHERE).await;
+    let browser = Arc::new(Browser::start().await);
+    let limit = Arc::new(Semaphore::new(CONCURRENCY));
+
+    let mut handles = Vec::with_capacity(tests.len());
+    for &(title, test) in &tests {
+        let browser = Arc::clone(&browser);
+        let limit = Arc::clone(&limit);
+        handles.push(tokio::spawn(async move {
+            let _permit = limit.acquire_owned().await.unwrap();
+            let server = Arc::new(Server::start().await);
+            let page = Arc::new(browser.new_page().await);
+            page.block(&ELSEWHERE).await;
+            // each test begins in an isolated BrowserContext in a window of 1280 by 720 in the
+            // light, that takes no touches
+            page.open(&server.url("/api/health")).await;
+            page.look("light", 1280, 720).await;
+            page.touches(false).await;
+            let started = Instant::now();
+            let ran = tokio::spawn(test(Arc::clone(&page), Arc::clone(&server))).await;
+            let took = started.elapsed().as_secs_f64();
+            page.close().await;
+            (title, ran, took)
+        }));
+    }
+
     let mut failed = Vec::new();
-    for (title, test) in &tests {
-        let server = Arc::new(Server::start().await);
-        // each test begins in a window of 1280 by 720 in the light, that takes no touches
-        page.open(&server.url("/api/health")).await;
-        page.look("light", 1280, 720).await;
-        page.touches(false).await;
-        let started = Instant::now();
-        let ran = tokio::spawn(test(page.clone(), server)).await;
-        let took = started.elapsed().as_secs_f64();
+    for handle in handles {
+        let (title, ran, took) = handle.await.unwrap();
         match ran {
             Ok(()) => println!("test {title} ... ok ({took:.2}s)"),
             Err(error) => {
                 println!("test {title} ... FAILED: {}", said(&*error.into_panic()));
-                failed.push(*title);
+                failed.push(title);
             }
         }
     }
-    let page = Arc::try_unwrap(page).ok().unwrap();
-    page.close().await;
+    Arc::try_unwrap(browser).ok().unwrap().close().await;
     let seconds = began.elapsed().as_secs_f64();
     let count = tests.len();
     if failed.is_empty() {
